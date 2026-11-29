@@ -17,6 +17,8 @@ As well as a [website](https://picoflash.org) pico⚡flash is a full Javascript 
 - Read and write OTP (One-Time Programmable) memory
 - Supports RP2040 and RP2350 microcontrollers
 - Supports custom VID/PID devices (OTP programmed)
+- Supports PICOBOOT over other transport types, for example networking
+- Programs a target over WiFi via an Airfrog
 - Web front-end and comprehensive JavaScript API
 - Full error handling
 - Detailed console logging
@@ -28,13 +30,17 @@ Import it from picoflash.org:
 - `https://picoflash.org/releases/vX.Y.Z/pkg/picoboot.js` is release X.Y.Z and doesn't change.
 - `https://picoflash.org/pkg/picoboot.js` is the latest commit to `main`.
 
+## Airfrog extension
+
+Install the picoflash extension on your Airfrog by searching for it in the Airfrog Extension Repository.
+
 ## Testing
 
 ```bash
 node tests/mock-device.mjs
+node tests/airfrog-transport.mjs
+node tests/uf2.mjs
 ```
-
-This tests flash command chunking and transfer timeouts against a mock PICOBOOT device. The deploy workflow runs it before publishing.
 
 ## Releasing
 
@@ -49,7 +55,7 @@ The site is served from the `gh-pages` branch. The deploy workflow updates it.
 ## Links
 
 - [Website](https://picoflash.org)
-- [GitHub Repository](https://github.com/picoflash/picoflash)
+- [GitHub Repository](https://github.com/piersfinlayson/picoflash)
 - [piers.rocks YouTube Channel](https://www.youtube.com/@piers_rocks)
 
 ## License

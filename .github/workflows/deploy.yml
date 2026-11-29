@@ -29,7 +29,10 @@ jobs:
           node-version: '20'
 
       - name: Test
-        run: node tests/mock-device.mjs
+        run: |
+          node tests/mock-device.mjs
+          node tests/airfrog-transport.mjs
+          node tests/uf2.mjs
 
       - name: Assemble site
         run: |

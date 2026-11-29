@@ -1,0 +1,12 @@
+{
+  "name": "picoflash",
+  "display_name": "picoflash",
+  "version": "0.2.0",
+  "description": "Programs an RP2040 or RP2350 target with a UF2 or BIN file",
+  "author": "Piers Finlayson",
+  "contact": "https://github.com/piersfinlayson",
+  "source": "https://github.com/piersfinlayson/picoflash",
+  "license": "MIT",
+  "firmware": [],
+  "ui": "https://picoflash.org/releases/v0.2.0/airfrog/"
+}

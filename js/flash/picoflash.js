@@ -9,7 +9,7 @@
 import { Picoboot } from '/pkg/picoboot.js';
 import { Connection } from '/pkg/connection.js';
 import { Target } from '/pkg/target.js';
-import { uf2ToFlashBuffer } from '/js/uf2/uf2.js';
+import { uf2ToRuns } from '/js/uf2/uf2.js';
 import { PicobootStatusCmd } from '/pkg/commands.js';
 import { PICOBOOT_VID } from '/pkg/constants.js';
 
@@ -20,8 +20,8 @@ import { PICOBOOT_VID } from '/pkg/constants.js';
 /**
  * @typedef {Object} FirmwareData
  * @property {string} name
- * @property {number} address
- * @property {Uint8Array} data
+ * @property {{address: number, data: Uint8Array}[]} runs - the flash data, by address
+ * @property {number} size - the total length of the runs
  * @property {number} origSize
  * @property {string} fileType
  */
@@ -773,9 +773,9 @@ function updateFileElements(firmwareData) {
         fileName.textContent = firmwareData.name || 'Loaded Firmware';
         const fileType = firmwareData.fileType || 'bin';
         if (fileType === 'uf2') {
-            fileSize.textContent = `${formatBytes(firmwareData.origSize)} (UF2) → ${formatBytes(firmwareData.data.length)} (flash)`;
+            fileSize.textContent = `${formatBytes(firmwareData.origSize)} (UF2) → ${formatBytes(firmwareData.size)} (flash)`;
         } else {
-            fileSize.textContent = formatBytes(firmwareData.data.length);
+            fileSize.textContent = formatBytes(firmwareData.size);
         }
         fileInfo.classList.remove('hidden');
     } else {
@@ -1344,10 +1344,11 @@ async function handleFlashFile(file) {
         
         if (ext === 'uf2') {
             console.log(`Processing UF2 file ${file.name}...`);
-            const { address, data } = uf2ToFlashBuffer(fileData);
-            firmwareData = { name: file.name, address, data, origSize, fileType: 'uf2' };
+            const { runs, address, end } = uf2ToRuns(fileData);
+            const size = runs.reduce((total, run) => total + run.data.length, 0);
+            firmwareData = { name: file.name, runs, size, origSize, fileType: 'uf2' };
 
-            logActivity(`Loaded UF2: ${firmwareData.name} - flash ${formatBytes(firmwareData.data.length)} at address 0x${firmwareData.address.toString(16)}`, 'success');
+            logActivity(`Loaded UF2: ${firmwareData.name} - flash ${formatBytes(size)} in ${runs.length} ${runs.length === 1 ? 'range' : 'ranges'} from 0x${address.toString(16)} to 0x${end.toString(16)}`, 'success');
         } else {
             console.log(`Loading binary file ${file.name}...`);
             let flash_base;
@@ -1357,9 +1358,9 @@ async function handleFlashFile(file) {
                 flash_base = 0x10000000;
             }
             console.log(`Using flash base address: 0x${flash_base.toString(16)}`);
-            firmwareData = { name: file.name, address: flash_base, data: fileData, origSize, fileType: 'bin' };
+            firmwareData = { name: file.name, runs: [{ address: flash_base, data: fileData }], size: origSize, origSize, fileType: 'bin' };
 
-            logActivity(`Loaded firmware: ${firmwareData.name} (${formatBytes(firmwareData.data.length)})`, 'success');
+            logActivity(`Loaded firmware: ${firmwareData.name} (${formatBytes(firmwareData.size)})`, 'success');
         }
         updateStatus('Firmware loaded');
     } catch (error) {
@@ -1379,8 +1380,8 @@ async function handleFlashFile(file) {
  */
 function updateFirmwareData() {
     if (connected() && firmwareData && firmwareData.fileType === 'bin') {
-        firmwareData.address = picoboot.getTarget().flashStart();
-        console.log(`Firmware data address updated to 0x${firmwareData.address.toString(16)}`);
+        firmwareData.runs[0].address = picoboot.getTarget().flashStart();
+        console.log(`Firmware data address updated to 0x${firmwareData.runs[0].address.toString(16)}`);
     }
 }
 
@@ -1400,16 +1401,20 @@ flashBtn.addEventListener('click', async () => {
     }
 
     // Set up progress bar handling and calculate timeout
-    const progressInterval = setupProgressInterval(firmwareData.data.length, FLASH_SPEED);
-    const timeoutMs = calcTimeout(firmwareData.data.length, FLASH_SPEED);
+    const progressInterval = setupProgressInterval(firmwareData.size, FLASH_SPEED);
+    const timeoutMs = calcTimeout(firmwareData.size, FLASH_SPEED);
 
     // Disable the flash button to prevent multiple clicks
     updateFlashBtns('flash');
 
     try {
-        logActivity(`Flashing ${firmwareData.name} (${formatBytes(firmwareData.data.length)})...`, 'info');
+        logActivity(`Flashing ${firmwareData.name} (${formatBytes(firmwareData.size)})...`, 'info');
         await withTimeout(
-            async () => picoboot.flashEraseAndWrite(firmwareData.address, firmwareData.data),
+            async () => {
+                for (const run of firmwareData.runs) {
+                    await picoboot.flashEraseAndWrite(run.address, run.data);
+                }
+            },
             timeoutMs,
             `Flash write`
         );

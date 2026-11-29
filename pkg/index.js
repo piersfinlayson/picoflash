@@ -4,10 +4,12 @@
 
 export { Picoboot } from './picoboot.js';
 export { Connection } from './connection.js';
+export { Transport } from './transport.js';
 export { Target } from './target.js';
-export { PicobootCmd, PicobootCmdId, PicobootStatus } from './commands.js';
+export { PicobootCmd, PicobootCmdId, PicobootStatus, PicobootStatusCmd } from './commands.js';
 export {
     PicobootError,
+    TransportError,
     UsbError,
     ProtocolError,
     ValidationError,

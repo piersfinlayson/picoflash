@@ -3,7 +3,8 @@
 // MIT License
 
 import { Target } from './target.js';
-import { Connection } from './connection.js';
+import { connectionOver } from './connection.js';
+import { UsbTransport } from './usb-transport.js';
 import { UsbError, NotFoundError, ProtocolError, ValidationError } from './errors.js';
 import {
     PICOBOOT_VID,
@@ -15,6 +16,14 @@ import {
     DEFAULT_COMMAND_STATUS_TIMEOUT,
     DEFAULT_RESET_TIMEOUT,
 } from './constants.js';
+
+function defaultTimeouts() {
+    return {
+        endpoint: DEFAULT_ENDPOINT_TIMEOUT,
+        commandStatus: DEFAULT_COMMAND_STATUS_TIMEOUT,
+        reset: DEFAULT_RESET_TIMEOUT,
+    };
+}
 
 export class Picoboot {
     /**
@@ -33,12 +42,32 @@ export class Picoboot {
         this.outEp = outEp;
         this.inEp = inEp;
         this.inEpMaxPacketSize = inEpMaxPacketSize;
-        this.timeouts = timeouts || {
-            endpoint: DEFAULT_ENDPOINT_TIMEOUT,
-            commandStatus: DEFAULT_COMMAND_STATUS_TIMEOUT,
-            reset: DEFAULT_RESET_TIMEOUT,
-        };
+        this.timeouts = timeouts || defaultTimeouts();
         this.connection = null;
+        this.transport = new UsbTransport(device, target, ifNum, outEp, inEp, inEpMaxPacketSize);
+    }
+
+    /**
+     * A Picoboot for the target reached through transport.
+     * @param {import('./transport.js').Transport} transport
+     * @returns {Picoboot}
+     */
+    static fromTransport(transport) {
+        const target = transport.getTarget();
+        if (!target) {
+            throw new ProtocolError(`The target of ${transport.toString()} is unknown`, null);
+        }
+        const picoboot = Object.create(Picoboot.prototype);
+        picoboot.device = null;
+        picoboot.target = target;
+        picoboot.ifNum = null;
+        picoboot.outEp = null;
+        picoboot.inEp = null;
+        picoboot.inEpMaxPacketSize = null;
+        picoboot.timeouts = defaultTimeouts();
+        picoboot.connection = null;
+        picoboot.transport = transport;
+        return picoboot;
     }
 
     /**
@@ -213,57 +242,11 @@ export class Picoboot {
         }
         
         console.log(`Connecting to ${this.target.toString()}`);
-        
-        if (!this.device.opened) {
-            try {
-                await this.device.open();
-                console.log('Device opened');
-            } catch (e) {
-                throw new UsbError(
-                    `Failed to open device: ${e.message}`,
-                    this.target,
-                    e
-                );
-            }
-        }
-        
-        try {
-            await this.device.selectConfiguration(1);
-            console.log('Configuration selected');
-        } catch (e) {
-            throw new UsbError(
-                `Failed to select configuration: ${e.message}`,
-                this.target,
-                e
-            );
-        }
-        
-        try {
-            await this.device.claimInterface(this.ifNum);
-            console.log(`Interface ${this.ifNum} claimed`);
-        } catch (e) {
-            throw new UsbError(
-                `Failed to claim interface: ${e.message}`,
-                this.target,
-                e
-            );
-        }
-        
-        const usbInterface = this.device.configuration.interfaces.find(
-            iface => iface.interfaceNumber === this.ifNum
-        );
-        
-        this.connection = new Connection(
-            this.device,
-            this.target,
-            usbInterface,
-            this.outEp,
-            this.inEp,
-            this.inEpMaxPacketSize,
-            this.timeouts
-        );
 
-        await this.connection.resetInterface(true);
+        await this.transport.open(this.timeouts);
+        this.connection = connectionOver(this.transport, this.target, this.timeouts);
+
+        await this.connection.resetInterface();
 
         await this.detectChipType();
 
@@ -307,29 +290,15 @@ export class Picoboot {
         if (!this.connection) {
             return;
         }
-        
-        // A timed out transfer has already closed the device
-        if (!this.device.opened) {
-            this.connection = null;
-            return;
-        }
-        
+
         console.log(`Disconnecting from ${this.target.toString()}`);
-        
+
         try {
-            await this.device.releaseInterface(this.ifNum);
-            console.log(`Interface ${this.ifNum} released`);
+            await this.transport.close();
         } catch (e) {
-            console.error(`Failed to release interface: ${e.message}`);
+            console.error(`Failed to close ${this.transport.toString()}: ${e.message}`);
         }
-        
-        try {
-            await this.device.close();
-            console.log('Device closed');
-        } catch (e) {
-            console.error(`Failed to close device: ${e.message}`);
-        }
-        
+
         this.connection = null;
     }
 
@@ -347,8 +316,8 @@ export class Picoboot {
      * @returns {boolean}
      */
     isConnected() {
-        // A timed out transfer closes the device
-        return this.connection !== null && this.device.opened;
+        // A timed out transfer closes the USB device
+        return this.connection !== null && (this.device === null || this.device.opened);
     }
 
     /**
@@ -369,14 +338,17 @@ export class Picoboot {
      * @returns {string}
      */
     getInfo() {
-        return `${this.device.vendorId.toString(16).padStart(4, '0').toUpperCase()}:${this.device.productId.toString(16).padStart(4, '0').toUpperCase()}`;
+        return this.transport.toString();
     }
 
     /**
      * Gets USB device information
-     * @returns {Object}
+     * @returns {Object|null} null on a transport that isn't USB
      */
     getUsbDeviceInfo() {
+        if (!this.device) {
+            return null;
+        }
         return {
             vendorId: this.device.vendorId,
             productId: this.device.productId,
@@ -405,11 +377,15 @@ export class Picoboot {
 
         } catch (e) {
             console.error(`Failed to perform hard reset: ${e.message}`);
-            try {
-                await this.device.close();
-                console.log('Device closed');
-            } catch (e) {
-                console.error(`Failed to close device: ${e.message}`);
+            if (this.device) {
+                try {
+                    await this.device.close();
+                    console.log('Device closed');
+                } catch (e) {
+                    console.error(`Failed to close device: ${e.message}`);
+                }
+            } else {
+                await this.disconnect();
             }
         }
 

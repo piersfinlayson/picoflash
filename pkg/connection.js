@@ -2,55 +2,84 @@
 //
 // MIT License
 
-import { PicobootCmd, PicobootCmdId, PicobootStatusCmd } from './commands.js';
-import { UsbError, ProtocolError, StatusError, ValidationError } from './errors.js';
-import { REQUEST_RESET, REQUEST_GET_COMMAND_STATUS, RESPONSE_GET_COMMAND_STATUS_SIZE, DEFAULT_ENDPOINT_TIMEOUT, DEFAULT_RESET_TIMEOUT, FLASH_CHUNK_SIZE } from './constants.js';
-import { Target } from './target.js';
+import { PicobootCmd, PicobootCmdId } from './commands.js';
+import { ProtocolError, ValidationError } from './errors.js';
+import { FLASH_CHUNK_SIZE } from './constants.js';
+import { UsbTransport } from './usb-transport.js';
 
 /**
- * Waits for a USB transfer on connection's device, closing the device if it
- * takes longer than timeoutMs. A WebUSB transfer can only be cancelled by
- * closing the device, and every later transfer would wait behind it.
+ * Sets up connection to use transport. A connection over the USB transport
+ * also has the USB device, interface and endpoints as properties.
  * @param {Connection} connection
- * @param {Promise<any>} transfer
- * @param {number|undefined} timeoutMs - no timeout where undefined
- * @param {string} operation
- * @returns {Promise<any>}
+ * @param {import('./transport.js').Transport} transport
+ * @param {import('./target.js').Target} target
+ * @param {Object} timeouts
  */
-async function withTimeout(connection, transfer, timeoutMs, operation) {
-    if (!timeoutMs) {
-        return await transfer;
-    }
+function setUp(connection, transport, target, timeouts) {
+    const usb = transport instanceof UsbTransport ? transport : null;
+    connection.transport = transport;
+    connection.device = usb?.device ?? null;
+    connection.target = target;
+    connection.interface = usb?.interface ?? null;
+    connection.outEp = usb?.outEp ?? null;
+    connection.inEp = usb?.inEp ?? null;
+    connection.inEpMaxPacketSize = usb?.inEpMaxPacketSize ?? null;
+    connection.timeouts = timeouts;
+    connection.cmdToken = 1;
+}
 
-    let timer;
-    let timedOut = false;
-    const timeout = new Promise(resolve => {
-        timer = setTimeout(() => {
-            timedOut = true;
-            resolve();
-        }, timeoutMs);
-    });
+/**
+ * A connection to target over an open transport.
+ * @param {import('./transport.js').Transport} transport
+ * @param {import('./target.js').Target} target
+ * @param {Object} timeouts
+ * @returns {Connection}
+ */
+export function connectionOver(transport, target, timeouts) {
+    const connection = Object.create(Connection.prototype);
+    setUp(connection, transport, target, timeouts);
+    return connection;
+}
 
-    try {
-        const result = await Promise.race([transfer, timeout]);
-        if (!timedOut) {
-            return result;
-        }
-    } finally {
-        clearTimeout(timer);
+/**
+ * connection's USB transport, for the deprecated USB methods.
+ * @param {Connection} connection
+ * @param {string} method
+ * @returns {UsbTransport}
+ */
+function usbTransport(connection, method) {
+    if (connection.transport instanceof UsbTransport) {
+        return connection.transport;
     }
+    throw new ProtocolError(`${method}() requires the USB transport`, connection.target);
+}
 
-    console.error(`${operation} timed out after ${timeoutMs}ms - closing device`);
-    try {
-        await connection.device.close();
-    } catch (e) {
-        console.error(`Failed to close device: ${e.message}`);
+/**
+ * The largest flash command, in whole units of unit bytes, that the
+ * transport accepts.
+ * @param {import('./transport.js').Transport} transport
+ * @param {number} unit
+ * @param {import('./target.js').Target} target
+ * @returns {number}
+ */
+function chunkSize(transport, unit, target) {
+    const max = transport.getMaxTransfer();
+    if (max === null || max === undefined) {
+        return FLASH_CHUNK_SIZE;
     }
-    throw new UsbError(`${operation} timed out after ${timeoutMs}ms`, connection.target, null);
+    const size = Math.min(FLASH_CHUNK_SIZE, Math.floor(max / unit) * unit);
+    if (size === 0) {
+        throw new ValidationError(
+            `The transport's limit of ${max} bytes is smaller than ${unit} bytes`,
+            target
+        );
+    }
+    return size;
 }
 
 export class Connection {
     /**
+     * A connection over USB, to a device whose interface is claimed.
      * @param {USBDevice} device
      * @param {Target} target
      * @param {USBInterface} usbInterface
@@ -60,111 +89,33 @@ export class Connection {
      * @param {Object} timeouts
      */
     constructor(device, target, usbInterface, outEp, inEp, inEpMaxPacketSize, timeouts) {
-        this.device = device;
-        this.target = target;
-        this.interface = usbInterface;
-        this.outEp = outEp;
-        this.inEp = inEp;
-        this.inEpMaxPacketSize = inEpMaxPacketSize;
-        this.timeouts = timeouts;
-        this.cmdToken = 1;
+        const usb = new UsbTransport(device, target, usbInterface?.interfaceNumber, outEp, inEp,
+            inEpMaxPacketSize, usbInterface);
+        setUp(this, usb, target, timeouts);
     }
 
     /**
      * @returns {Promise<PicobootStatusCmd>}
      */
     async getCommandStatus() {
-        console.log('Getting command status');
-        
-        let result;
-        try {
-            result = await withTimeout(this, this.device.controlTransferIn({
-                requestType: 'vendor',
-                recipient: 'interface',
-                request: REQUEST_GET_COMMAND_STATUS,
-                value: 0,
-                index: this.interface.interfaceNumber
-            }, RESPONSE_GET_COMMAND_STATUS_SIZE), this.timeouts?.commandStatus, 'Get command status');
-        } catch (e) {
-            if (e instanceof UsbError) {
-                throw e;
-            }
-            throw new UsbError(
-                `Failed to get command status: ${e.message}`,
-                this.target,
-                e
-            );
-        }
-        
-        console.log(`Control transfer completed with status: ${result.status}`);
-        if (result.status !== 'ok') {
-            throw new StatusError(
-                `Control transfer returned status: ${result.status}`,
-                this.target,
-                result.status
-            );
-        }
-        
-        const data = new Uint8Array(result.data.buffer);
-        const status = new PicobootStatusCmd(data);
-        
-        console.log(`Command status: ${status.toString()}`);
-        
-        return status;
+        return await this.transport.commandStatus(this.timeouts);
     }
 
     /**
+     * @deprecated Works over the USB transport only.
      * @param {string} direction - 'in' or 'out'
      * @param {number} ep_num
      * @returns {Promise<boolean>}
      */
     async getHaltState(direction, ep_num) {
-        const ep_addr = (direction === 'in' ? 0x80 : 0x00) | ep_num;
-        const result = await this.device.controlTransferIn({
-            requestType: 'standard',
-            recipient: 'endpoint',
-            request: 0x00,       // GET_STATUS
-            value: 0x0000,
-            index: ep_addr
-        }, 2);
-
-        if (result.status !== 'ok') {
-            throw new Error(`GET_STATUS failed: ${result.status}`);
-        }
-        const status = new DataView(result.data.buffer).getUint16(0, true);
-        // Bit 0 of the status indicates whether the endpoint is halted
-        const halted = (status & 0x0001) !== 0;
-        return halted;
+        return await usbTransport(this, 'getHaltState').getHaltState(direction, ep_num);
     }
 
     /**
      * @returns {Promise<void>}
      */
     async resetInterface() {
-        console.log('Resetting PICOBOOT interface');
-
-        // Send INTERFACE_RESET request to the device - this causes it to
-        // clear HALT on both bulk endpoints if set
-        console.log('Sending INTERFACE_RESET');
-        try {
-            await withTimeout(this, this.device.controlTransferOut({
-                requestType: 'vendor',
-                recipient: 'interface',
-                request: REQUEST_RESET,
-                value: 0,
-                index: this.interface.interfaceNumber
-            }), this.timeouts?.reset, 'Interface reset');
-            console.log('Interface reset complete');
-        } catch (e) {
-            if (e instanceof UsbError) {
-                throw e;
-            }
-            throw new UsbError(
-                `Failed to reset PICOBOOT interface: ${e.message}`,
-                this.target,
-                e
-            );
-        }
+        await this.transport.reset(this.timeouts);
     }
 
     /**
@@ -174,35 +125,16 @@ export class Connection {
      */
     async sendCmd(cmd, buf) {
         cmd.setToken(this.nextToken());
-        
-        const cmdBytes = cmd.toBytes();
         console.log(`Sending command ${PicobootCmdId.toString(cmd.id())} (token: ${cmd.token})`);
-        
-        await this.bulkWrite(cmdBytes, true);
-        
-        let result = new Uint8Array(0);
-        
-        if (cmd.isDataTransfer()) {
-            if (cmd.direction() === 'IN') {
-                result = await this.bulkRead(cmd.getTransferLen(), true);
-            } else {
-                if (!buf) {
-                    throw new ProtocolError(
-                        `Missing buffer for OUT data transfer command ${PicobootCmdId.toString(cmd.id())}`,
-                        this.target
-                    );
-                }
-                await this.bulkWrite(buf, true);
-            }
+
+        if (cmd.isDataTransfer() && cmd.direction() === 'OUT' && !buf) {
+            throw new ProtocolError(
+                `Missing buffer for OUT data transfer command ${PicobootCmdId.toString(cmd.id())}`,
+                this.target
+            );
         }
-        
-        if (cmd.direction() === 'IN') {
-            await this.bulkWrite(new Uint8Array([0]), false);
-        } else {
-            await this.bulkRead(1, false);
-        }
-        
-        return result;
+
+        return await this.transport.command(cmd, buf ?? null, this.timeouts);
     }
 
     /**
@@ -402,8 +334,9 @@ export class Connection {
             );
         }
         
-        for (let offset = 0; offset < buf.length; offset += FLASH_CHUNK_SIZE) {
-            const chunk = buf.subarray(offset, offset + FLASH_CHUNK_SIZE);
+        const chunkLen = chunkSize(this.transport, pageSize, this.target);
+        for (let offset = 0; offset < buf.length; offset += chunkLen) {
+            const chunk = buf.subarray(offset, offset + chunkLen);
             console.log(`Writing flash: addr=0x${(addr + offset).toString(16)}, size=${chunk.length}`);
             await this.sendCmd(PicobootCmd.flashWrite(addr + offset, chunk.length), chunk);
         }
@@ -424,8 +357,9 @@ export class Connection {
      */
     async flashRead(addr, size) {
         const data = new Uint8Array(size);
-        for (let offset = 0; offset < size; offset += FLASH_CHUNK_SIZE) {
-            const len = Math.min(FLASH_CHUNK_SIZE, size - offset);
+        const chunkLen = chunkSize(this.transport, 1, this.target);
+        for (let offset = 0; offset < size; offset += chunkLen) {
+            const len = Math.min(chunkLen, size - offset);
             console.log(`Reading flash: addr=0x${(addr + offset).toString(16)}, size=${len}`);
             data.set(await this.sendCmd(PicobootCmd.flashRead(addr + offset, len), null), offset);
         }
@@ -466,8 +400,15 @@ export class Connection {
         }
 
         console.log(`Reading OTP: rowIndex=${rowIndex}, rowCount=${rowCount}, ecc=${ecc}`);
-        const cmd = PicobootCmd.otpRead(rowIndex, rowCount, ecc);
-        return await this.sendCmd(cmd, null);
+        const rowBytes = ecc ? 2 : 4;
+        const rowsEach = chunkSize(this.transport, rowBytes, this.target) / rowBytes;
+        const data = new Uint8Array(rowCount * rowBytes);
+        for (let done = 0; done < rowCount; done += rowsEach) {
+            const rows = Math.min(rowsEach, rowCount - done);
+            const cmd = PicobootCmd.otpRead(rowIndex + done, rows, ecc);
+            data.set(await this.sendCmd(cmd, null), done * rowBytes);
+        }
+        return data;
     }
 
     /**
@@ -507,140 +448,41 @@ export class Connection {
     }
 
     /**
+     * @deprecated Works over the USB transport only.
      * @param {string} direction - 'in' or 'out'
      * @param {number} epAddress
-     * @returns ${Promise<boolean>}
+     * @returns {Promise<boolean>}
      */
     async isEndpointHalted(direction, epAddress) {
-        const index = direction === 'in' 
-            ? epAddress | 0x80 
-            : epAddress & ~0x80;
-        
-        const result = await this.device.controlTransferIn({
-            requestType: 'standard',
-            recipient: 'endpoint',
-            request: 0x00,      // GET_STATUS
-            value: 0x0000,
-            index: index
-        }, 2);
-        
-        const status = new Uint16Array(result.data.buffer)[0];
-        return (status & 0x0001) !== 0;  // bit 0 = ENDPOINT_HALT
+        return await usbTransport(this, 'isEndpointHalted').isEndpointHalted(direction, epAddress);
     }
 
     /**
+     * @deprecated Works over the USB transport only.
      * @returns {Promise<void>}
      */
     async checkAndClearHalts() {
-        try {
-            if (this.isEndpointHalted('in', this.inEp)) {
-                console.warn('Endpoint is halted, attempting to clear halt condition');
-
-                await this.device.clearHalt('in', this.inEp);
-                console.log('Halt condition cleared');
-            }
-            if (this.isEndpointHalted('out', this.outEp)) {
-                console.warn('OUT Endpoint is halted, attempting to clear halt condition');
-
-                await this.device.clearHalt('out', this.outEp);
-                console.log('OUT Halt condition cleared');
-            }
-        } catch (e) {
-            console.error('Error while checking/clearing halt condition:', e);
-        }
+        await usbTransport(this, 'checkAndClearHalts').checkAndClearHalts();
     }
 
     /**
+     * @deprecated Works over the USB transport only.
      * @param {number} bufSize
      * @param {boolean} check
      * @returns {Promise<Uint8Array>}
      */
     async bulkRead(bufSize, check) {
-        const maxPacketSize = this.inEpMaxPacketSize;
-        const transferSize = Math.ceil(bufSize / maxPacketSize) * maxPacketSize;
-        
-        try {
-            console.log(`Performing bulk read: requested=${bufSize}, transferSize=${transferSize}`);
-            const result = await withTimeout(this, this.device.transferIn(this.inEp, transferSize),
-                this.timeouts?.endpoint, 'Bulk read');
-            console.log('Bulk read completed');
-            
-            if (result.status === 'stall') {
-                // Linux/macOS
-                // This is a hardware stall clear.  INTERFACE_RESET must still
-                // be sent to clear the protocol stall condition.  This will
-                // happen when GET_CMD_STATUS is queried after this error is
-                // thrown, and that returns an error.
-                await this.device.clearHalt('in', this.inEp);
-            }
-            if (result.status !== 'ok') {
-                throw new Error(`Transfer status: ${result.status}`);
-            }
-            
-            const data = new Uint8Array(result.data.buffer);
-            
-            if (check && data.length < bufSize) {
-                throw new Error(`Read size mismatch: expected ${bufSize}, got ${data.length}`);
-            }
-            
-            return data.slice(0, bufSize);
-        } catch (e) {
-            console.error('Bulk read error:', e);
-            if (e instanceof UsbError) {
-                throw e;
-            }
-            // Windows stall path
-            //await this.checkAndClearHalts();
-            throw new UsbError(
-                `Error from device (${e.message})`,
-                this.target,
-                e
-            );
-        }
+        return await usbTransport(this, 'bulkRead').bulkRead(bufSize, check, this.timeouts);
     }
 
     /**
+     * @deprecated Works over the USB transport only.
      * @param {Uint8Array} data
      * @param {boolean} check
      * @returns {Promise<number>}
      */
     async bulkWrite(data, check) {
-        try {
-            const result = await withTimeout(this, this.device.transferOut(this.outEp, data),
-                this.timeouts?.endpoint, 'Bulk write');
-            
-            if (result.status === 'stall') {
-                // Linux/macOS
-                // This is a hardware stall clear.  INTERFACE_RESET must still
-                // be sent to clear the protocol stall condition.  This will
-                // happen when GET_CMD_STATUS is queried after this error is
-                // thrown, and that returns an error.
-                await this.device.clearHalt('out', this.outEp);
-            }
-            if (result.status !== 'ok') {
-                throw new Error(`Transfer status: ${result.status}`);
-            }
-            
-            if (check && result.bytesWritten !== data.length) {
-                throw new Error(`Write size mismatch: expected ${data.length}, wrote ${result.bytesWritten}`);
-            }
-
-            //console.log(`Bulk write complete: ${result.bytesWritten} bytes written, data: ${Array.from(data).map(b => b.toString(16).padStart(2, '0')).join(' ')}`);
-       
-            return result.bytesWritten;
-        } catch (e) {
-            console.error('Bulk write error:', e);
-            if (e instanceof UsbError) {
-                throw e;
-            }
-            // Windows stall path
-            //await this.checkAndClearHalts();
-            throw new UsbError(
-                `Error from device (${e.message})`,
-                this.target,
-                e
-            );
-        }
+        return await usbTransport(this, 'bulkWrite').bulkWrite(data, check, this.timeouts);
     }
 
     /**

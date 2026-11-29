@@ -757,6 +757,12 @@ a:hover {
 
 .links > *:nth-child(3n) {
     justify-self: start;
+    text-align: left;
+}
+
+.links > a {
+    justify-self: start;
+    text-align: left;
 }
 
 button[data-tooltip] {

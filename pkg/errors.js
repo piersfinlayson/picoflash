@@ -9,11 +9,24 @@ export class PicobootError extends Error {
     }
 }
 
-export class UsbError extends PicobootError {
-    constructor(message, target, originalError) {
+export class TransportError extends PicobootError {
+    /**
+     * @param {string} message
+     * @param {import('./target.js').Target|null} target
+     * @param {*} [cause] - the transport's own error
+     */
+    constructor(message, target, cause) {
         super(message);
-        this.name = 'UsbError';
+        this.name = 'TransportError';
         this.target = target;
+        this.cause = cause;
+    }
+}
+
+export class UsbError extends TransportError {
+    constructor(message, target, originalError) {
+        super(message, target, originalError);
+        this.name = 'UsbError';
         this.originalError = originalError;
     }
 }

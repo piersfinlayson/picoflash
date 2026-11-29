@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - unreleased
+
+picoflash's library programs a target through an Airfrog as well as over USB.
+picoflash also includes an Airfrog extension.
+
+- UF2 files now only write the flash sectors that contain data. An RP2350 UF2
+  file with the erratum E10 block previously wrote 16 MB.
+- Reads and writes larger than the transport's maximum are now split into several
+  commands.
+- `Connection` USB-only methods are deprecated.
+- `checkAndClearHalts()` now only clears a halted endpoint.
+
 ## [0.1.5] - 2026-10-23
 
 Flash reads, writes and erases are sent as 64KB commands to avoid a hang with a large one with some USB stacks.
