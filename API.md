@@ -80,6 +80,11 @@ Main class for device discovery and connection management.
 - Creates a Picoboot instance from a USBDevice
 - Returns: `Promise<Picoboot>`
 
+**`Picoboot.fromTransport(transport)`**
+- Creates a Picoboot instance for the target reached through a [`Transport`](#transport-class)
+- Throws `ProtocolError` when the transport's `getTarget()` is `null`
+- Returns: `Picoboot`
+
 #### Instance Methods
 
 **`connect()`**
@@ -100,10 +105,10 @@ Main class for device discovery and connection management.
 - Returns: `Target`
 
 **`getInfo()`**
-- Returns: `string` (VID:PID)
+- Returns: `string` (VID:PID over USB, the transport's `toString()` otherwise)
 
 **`getUsbDeviceInfo()`**
-- Returns: `Object` with `vendorId`, `productId`, `manufacturerName`, `productName`, `serialNumber`, `deviceVersionMajor`, `deviceVersionMinor`, `deviceVersionSubminor`, `usbVersionMajor`, `usbVersionMinor`, `usbVersionSubminor`, `deviceClass`, `deviceSubclass`, `deviceProtocol`
+- Returns: `null` on a transport that isn't USB, otherwise `Object` with `vendorId`, `productId`, `manufacturerName`, `productName`, `serialNumber`, `deviceVersionMajor`, `deviceVersionMinor`, `deviceVersionSubminor`, `usbVersionMajor`, `usbVersionMinor`, `usbVersionSubminor`, `deviceClass`, `deviceSubclass`, `deviceProtocol`
 
 **`flashRead(addr, size)`**
 - Convenience method for single read operation
@@ -198,6 +203,84 @@ Represents an active connection to a PICOBOOT device.
 **`getTarget()`**
 - Returns: `Target`
 
+`bulkRead()`, `bulkWrite()`, `getHaltState()`, `isEndpointHalted()` and `checkAndClearHalts()` are deprecated. They work over the USB transport only.
+
+### Transport Class
+
+The link to a PICOBOOT target. picoflash's WebUSB code is its USB transport. A transport outside picoflash extends `Transport` and overrides every method:
+
+```javascript
+import { Picoboot, Target, Transport } from './index.js';
+
+class MyTransport extends Transport {
+    getTarget() { return new Target('RP2350'); }
+    getMaxTransfer() { return 4096; }
+    async open(timeouts) { ... }
+    async close() { ... }
+    async command(cmd, data, timeouts) { ... }
+    async commandStatus(timeouts) { ... }
+    async reset(timeouts) { ... }
+    toString() { return 'my transport'; }
+}
+
+const picoboot = Picoboot.fromTransport(new MyTransport());
+const data = await picoboot.flashRead(0x10000000, 256);
+```
+
+A transport is open or closed. `connect()` opens it and `disconnect()` closes it. Each method receives the `Picoboot`'s timeouts (see `setTimeouts()`).
+
+**`getTarget()`**
+- Returns: `Target`, or `null` if unknown
+
+**`getMaxTransfer()`**
+- The most data, in bytes, in one command. A larger flash read or write, or OTP read, is split into several commands.
+- Returns: `number`, or `null` for no limit
+
+**`open(timeouts)`**
+- Returns: `Promise<void>`
+
+**`close()`**
+- Returns: `Promise<void>`
+
+**`command(cmd, data, timeouts)`**
+- Runs one PICOBOOT command, with its data phase and acknowledgement. `cmd` is a `PicobootCmd` with its token set. `data` is the OUT data, or `null` for none.
+- Returns: `Promise<Uint8Array>`, the IN data, empty if none
+
+**`commandStatus(timeouts)`**
+- Returns: `Promise<PicobootStatusCmd>`, the last command's status
+
+**`reset(timeouts)`**
+- Resets the PICOBOOT interface
+- Returns: `Promise<void>`
+
+**`toString()`**
+- Returns: `string`, for `Picoboot.getInfo()`
+
+picoflash doesn't check a transport with `instanceof`, so a transport built against another copy of picoflash works.
+
+### AirfrogTarget Class
+
+The transport for a target reached through one of an [Airfrog](https://airfrog.org)'s PICOBOOT services. It is in `airfrog-transport.js`, which `index.js` doesn't export.
+
+```javascript
+import { Picoboot } from './index.js';
+import { AirfrogTarget } from './airfrog-transport.js';
+
+// client is Airfrog's client library's airfrog.js, found through the Airfrog manifest's js_library
+const airfrog = await client.Airfrog.connectBridge('airfrog.local');
+const picoboot = Picoboot.fromTransport(new AirfrogTarget(airfrog, client));
+const data = await picoboot.flashRead(0x10000000, 256);
+```
+
+**`new AirfrogTarget(airfrog, client)`**
+- `airfrog` is Airfrog's client library's `Airfrog`. `client` is the library's `airfrog.js` module, for its `Service` and `Operation`.
+- Uses the one PICOBOOT service in the last TARGET that supports COMMAND. Throws `ProtocolError` when TARGET lists none or more than one.
+- `getTarget()` is the RP2350 or RP2040 for their boot ROMs, and `null` for a firmware's PICOBOOT. A subclass for a firmware whose target is known overrides it.
+- `getService()` and `getAirfrog()` return the service and the connection.
+- `open()` claims the target and `close()` releases it.
+- A command fails with `TransportError` without being sent once TARGET no longer lists the service. After a reboot, make a new `AirfrogTarget`.
+- A command the target rejects throws `ProtocolError` with `status`, its `PicobootStatusCmd`.
+
 ### Target Class
 
 Represents a target device type.
@@ -239,8 +322,12 @@ new Target('CUSTOM', vid, pid)
 **`PicobootError`**
 - Base error class
 
+**`TransportError`**
+- A transport's link failed
+- Properties: `target`, `cause`
+
 **`UsbError`**
-- USB communication errors
+- USB communication errors. Extends `TransportError`.
 - Properties: `target`, `originalError`
 
 **`ProtocolError`**
