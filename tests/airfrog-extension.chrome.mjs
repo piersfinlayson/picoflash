@@ -202,8 +202,6 @@ async function open({ start = 'rp2350Boot', rp = {}, width = 900 } = {}) {
     await scheme(page, 'light');
     await page.until(`(c => c && !c.hidden && !c.inert)(document.querySelector('.content'))
         && [...document.querySelectorAll('nav button')].some(b => b.textContent === 'picoflash')`, 15000);
-    // A target change while the Airfrog UI is starting can lose a message in the fake, which closes the UI's connection
-    await new Promise(r => setTimeout(r, 2500));
     await page.eval(`(async () => {
         const m = await import(URL.createObjectURL(new Blob([${JSON.stringify(flashFake)}], { type: 'text/javascript' })));
         window.T = m.TARGETS;
