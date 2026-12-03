@@ -388,7 +388,7 @@ try {
     await busy.eval(`window.fake.config.busyHolder = '', true`);
     await program(busy);
     await frameUntil(busy, `${status} !== ''`);
-    check(await inFrame(busy, status) === 'Target is in use by another client', 'another client holds the target');
+    check(await inFrame(busy, status) === 'Target in use. Try again later', 'another client holds the target');
     await shot(busy, 'in-use');
 
     const viaPicoboot = await open({ start: 'rp2350Firmware' });
@@ -467,7 +467,7 @@ try {
 
     // Outside the Airfrog UI
     const alone = await cdp.open(UI);
-    await alone.until(`/Not inside the Airfrog UI/.test(document.body.innerText)`, 15000);
+    await alone.until(`/Open this extension from its tab in the Airfrog UI/.test(document.body.innerText)`, 15000);
     await alone.call('Emulation.setDeviceMetricsOverride', { width: 720, height: 500, deviceScaleFactor: 1, mobile: false });
     check(await alone.eval(`document.querySelector('.actions button').disabled`), 'outside the Airfrog UI the page has a message and Program is disabled');
     await shot(alone, 'outside-airfrog-ui');
