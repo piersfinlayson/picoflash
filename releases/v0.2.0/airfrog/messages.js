@@ -41,7 +41,7 @@ export const PICOFLASH = {
     NO_BOOTLOADER: "Target didn't enter bootloader",
     VERIFY_FAILED: (offset) => `Verification failed at offset ${offset}`,
     VERIFY_VALUES: (expected, received) => `Expected ${expected} received ${received}`,
-    IN_USE: 'Target is in use by another client',
+    IN_USE: 'Target in use. Try again later',
     CONNECTION_LOST: 'Connection lost during programming',
     INCOMPLETE: 'The firmware on the target is incomplete',
 };
