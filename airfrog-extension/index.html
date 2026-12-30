@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="stylesheet" href="/style.css">
+    <link rel="shortcut icon" href="/images/favicon.png" type="image/x-icon" />
+
+    <title>Airfrog picoflash extension</title>
+    <meta name="description" content="Program an RP2040 or RP2350 over WiFi with Airfrog.">
+    <link rel="canonical" href="https://picoflash.org/airfrog-extension/" />
+
+    <style>
+        .container section { text-align: left; margin-bottom: var(--space-xl); }
+        section h2 { font-size: 1.25rem; margin-bottom: var(--space-sm); }
+        section p, section ol, section table { margin-bottom: var(--space-md); }
+        section ol { padding-left: var(--space-lg); }
+        section a { color: var(--color-accent); }
+        section code { font-family: var(--font-mono); }
+        section table { border-collapse: collapse; width: 100%; }
+        section th, section td { border-bottom: 1px solid var(--color-border); padding: var(--space-sm) var(--space-ms); text-align: left; vertical-align: top; }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <header class="header">
+            <h1>picoflash</h1>
+            <p class="subtitle">An Airfrog extension for programming an RP2040 or RP2350 over WiFi.</p>
+        </header>
+
+        <section>
+            <h2 id="installation">Installation</h2>
+            <ol>
+                <li>Connect Airfrog to the microcontroller's SWD, RUN and BOOTSEL pins, and ensure <code>Board type</code> is set in the <code>Advanced</code> tab. See <a href="https://airfrog.org/getting-started/#board">Getting started</a>.</li>
+                <li>In the <code>Extensions</code> tab select <code>Install extensions</code>.</li>
+                <li>Select <code>Install</code> for picoflash, then <code>Open</code>. The <code>picoflash</code> tab displays the target.</li>
+            </ol>
+        </section>
+
+        <section>
+            <h2 id="programming">Programming</h2>
+            <ol>
+                <li>Drop a UF2 or BIN file onto the tab, or use <code>Select file</code>. A BIN file is written to the start of flash, 0x10000000.</li>
+                <li>Set the options.</li>
+                <li>Select <code>Program</code>. The microcontroller is reset into its bootloader, then programmed.</li>
+            </ol>
+            <table>
+                <tr><th>Option</th><th>Description</th></tr>
+                <tr><td><code>Verify after programming</code></td><td>Reads the flash back and compares it with the file. Checked by default.</td></tr>
+                <tr><td><code>Reboot into the new firmware</code></td><td>Runs the new firmware after programming. Checked by default.</td></tr>
+                <tr><td><code>Reboot into the bootloader</code></td><td>Leaves the microcontroller in its bootloader after programming.</td></tr>
+            </table>
+            <p>A UF2 file can also be programmed using the <a href="https://airfrog.org/cli/">Airfrog CLI</a>:</p>
+            <p><code>airfrog target program --firmware FILE --verify</code></p>
+        </section>
+
+        <section>
+            <p><a href="https://github.com/piersfinlayson/picoflash">Source code</a></p>
+        </section>
+
+        <div id="footer"></div>
+    </div>
+</body>
+
+<script src="/js/site/footer.js"></script>
+
+<script data-goatcounter="https://picoflash.analytics.piers.rocks/count" async src="//picoflash.analytics.piers.rocks/count.js"></script>
+
+</html>
