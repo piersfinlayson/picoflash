@@ -245,6 +245,23 @@ const flash = (page, from, to) => page.eval(`(() => { const f = window.fake.flas
     s += (f.get(a) ?? 0xff).toString(16).padStart(2, '0'); return s; })()`);
 const RP2040 = 0xE48BFF56, ARM_S = 0xE48BFF59, ABSOLUTE = 0xE48BFF57;
 const ok = (page) => frameUntil(page, `${status} === 'Programming complete'`);
+const released = (page) => eventually(page, 'window.fake.claimHolder === null');
+
+/** Another client claims the target as soon as it's free once a reboot has started. */
+const contend = (page) => page.eval(`(() => {
+    const fake = window.fake;
+    let holder = fake.claimHolder, rebooted = false;
+    const setTarget = fake.setTarget.bind(fake);
+    fake.setTarget = (t) => { rebooted ||= t === window.T.identifying; setTarget(t); };
+    Object.defineProperty(fake, 'claimHolder', { get: () => holder, set: (s) => {
+        holder = s;
+        if (s === null && rebooted) {
+            holder = 'other';
+            fake.config.busyHolder = '';
+        }
+    } });
+    return true;
+})()`);
 
 try {
     // An RP2350 running firmware: UF2 with an absolute-family block
@@ -360,6 +377,8 @@ try {
     check(await inFrame(wrong, `${status} + '|' + ${log}.join()`) === 'UF2 is for an RP2040. Target is an RP2350|UF2 is for an RP2040. Target is an RP2350'
         && await wrong.eval('window.fake.commands.length === 0 && window.fake.flash.size === 0 && window.fake.target === window.T.rp2350Running'),
     'a UF2 for the other chip: the failure, and nothing written or reset');
+    // 0x20 is CLAIM
+    check(await wrong.eval('window.fake.received.every(m => m.type !== 0x20)'), 'a UF2 for the other chip: no claim');
     await shot(wrong, 'wrong-chip');
 
     const outside = await open({ start: 'rp2350Running' });
@@ -369,6 +388,7 @@ try {
     check(await inFrame(outside, status) === "UF2 address 0x20000000 is outside the RP2350's flash region"
         && await outside.eval('window.fake.commands.length === 0 && window.fake.flash.size === 0'),
     'a UF2 with data outside the flash: the failure, and nothing written');
+    check(await outside.eval('window.fake.received.every(m => m.type !== 0x20)'), 'a UF2 with data outside the flash: no claim');
 
     const bad = await open({ start: 'rp2350Boot' });
     await drop(bad, 'blink.uf2', uf2([withFamily(0x10000000, code.subarray(0, 256), ARM_S), withFamily(0x10000100, code.subarray(256, 512), ARM_S)]));
@@ -380,6 +400,7 @@ try {
     const hex2 = (b) => `0x${b.toString(16).padStart(2, '0')}`;
     check(await inFrame(bad, `${log}.slice(-2).join('|')`) === `Verification failed at offset 0x00000123|Expected ${hex2(expected)} received ${hex2(~expected & 0xff)}`
         && await eventually(bad, 'window.fake.target === window.T.rp2350Boot'), 'verification failure: the offset, the values, and the target not rebooted');
+    check(await released(bad), 'verification failure: the claim was released');
     await shot(bad, 'verify-failed');
 
     const busy = await open({ start: 'rp2350Running' });
@@ -408,6 +429,7 @@ try {
             ${target}, document.querySelector('progress').hidden].join('|')`)} ${stuck.console.slice(-8).join(' // ')}`);
     });
     check(await inFrame(stuck, `${log}.join('|')`) === "Entering the bootloader…|Target didn't enter bootloader", 'the bootloader isn\'t reached after the reset');
+    check(await released(stuck), 'the bootloader isn\'t reached: the claim was released');
     await shot(stuck, 'no-bootloader');
 
     const lost = await open({ start: 'rp2350Boot', rp: { dropAfter: 2 } });
@@ -418,6 +440,21 @@ try {
     check(await inFrame(lost, `${log}.join('|')`) === 'Writing…|Connection lost during programming|The firmware on the target is incomplete',
         'the connection drops during programming');
     await shot(lost, 'connection-lost');
+
+    for (const [start, reboot] of [['rp2350Running', 'a reset'], ['rp2350Firmware', 'REBOOT2']]) {
+        const contended = await open({ start });
+        await drop(contended, 'blink.uf2', e10);
+        await frameUntil(contended, `document.querySelector('.actions button').disabled === false`);
+        await contend(contended);
+        await program(contended);
+        await done(contended);
+        const contendedLog = (await inFrame(contended, log)).join('|');
+        check(contendedLog.endsWith('|Programming complete'),
+            `another client wants the target during ${reboot} into the bootloader: programmed (${contendedLog})`);
+        check(await eventually(contended, `window.fake.claimHolder === 'other'`), `after ${reboot}: the other client gets the target afterwards`);
+        const errors = contended.console.filter(l => l.startsWith('EXCEPTION'));
+        check(errors.length === 0, `no exceptions (${errors.join(' | ')})`);
+    }
 
     // Targets
     const other = await open({ start: 'stm32' });

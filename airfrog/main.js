@@ -296,13 +296,19 @@ async function run() {
         if (outside !== null) {
             throw new Failure(PICOFLASH.OUTSIDE_FLASH(hex(outside, 8), chip));
         }
-        await enterBootloader();
-        const picoboot = Picoboot.fromTransport(new AirfrogTarget(airfrog, client));
-        await picoboot.connect();
+        // Held until programming ends so no other client takes the target while it reboots.
+        await airfrog.claim(BOOTLOADER_WAIT_MS);
         try {
-            await write(picoboot, state, options);
+            await enterBootloader();
+            const picoboot = Picoboot.fromTransport(new AirfrogTarget(airfrog, client));
+            await picoboot.connect();
+            try {
+                await write(picoboot, state, options);
+            } finally {
+                await picoboot.disconnect();
+            }
         } finally {
-            await picoboot.disconnect();
+            airfrog.release();
         }
         progress.value = 1;
         say(PICOFLASH.COMPLETE, 'ok');
